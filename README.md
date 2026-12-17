@@ -12,6 +12,7 @@ Windows の IP アドレス設定を、登録したボタンを1回押すだけ�
 
 - 本体：[src/IPSwitcher.ps1](src/IPSwitcher.ps1)（v1.5）
 - 取扱手順書：[docs/manual.md](docs/manual.md)
+- ユースケース：[docs/usecases.md](docs/usecases.md)
 - 設計メモ：[docs/design.md](docs/design.md) / 決めたこと：[docs/decisions.md](docs/decisions.md)
 
 ## 動作環境
