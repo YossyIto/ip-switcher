@@ -1,11 +1,14 @@
 ﻿<#
-  IPSwitcher.ps1  -  ボタン登録式 IP切替ツール  v1.4
+  IPSwitcher.ps1  -  ボタン登録式 IP切替ツール  v1.5
   対象: Windows 10 / 11 (Windows PowerShell 5.1)
 
   ・ボタンごとに「タイトル」「メモ」「IP設定」を登録して、押すだけで切替
   ・画面上部に「今どの設定か」を大きく表示、下部にネットワーク設定の詳細
   ・各ボタンの「編集 ▼」から編集・複製・並べ替え・削除（右クリックでも可）
   ・誤操作防止のロック：ロック中は IP の切り替えができない（右上のボタンで解除／ロック）
+    切り替え・解除のあと 30 秒（設定で変更可）、またはほかのウィンドウに移ったら自動ロック
+    ロック中に切替ボタンを押すと、確認してから切り替える（設定で「切り替えない」も可）
+    「設定」でロックを使わないこともできる
   ・プロファイルは同じフォルダの ipswitcher_profiles.json に自動保存
   ・管理者で起動できなかったとき（UAC で「いいえ」等）は閲覧のみモードで起動
   ※ このファイルは「UTF-8 (BOM 付き)」で保存すること
@@ -15,6 +18,26 @@
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
+
+# 今いちばん手前のウィンドウがこのツールのものか調べる（ほかのアプリに移ったらロックするため）
+$script:CanCheckForeground = $true
+try {
+    Add-Type -Namespace IPSwitcher -Name Win32 -ErrorAction Stop -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+'@
+} catch {
+    $script:CanCheckForeground = $false
+}
+
+function Test-OwnWindowActive {
+    if (-not $script:CanCheckForeground) { return ($null -ne [Windows.Forms.Form]::ActiveForm) }
+    $h = [IPSwitcher.Win32]::GetForegroundWindow()
+    if ($h -eq [IntPtr]::Zero) { return $false }
+    $procId = [uint32]0
+    [void][IPSwitcher.Win32]::GetWindowThreadProcessId($h, [ref]$procId)
+    return ($procId -eq $PID)
+}
 
 if (-not $PSCommandPath) {
     [void][Windows.Forms.MessageBox]::Show('このスクリプトはファイルとして保存し、ショートカットから実行してください。', 'IP切替ツール')
@@ -65,7 +88,12 @@ $script:Profiles     = New-Object System.Collections.ArrayList
 $script:Loading      = $false
 $script:LastMatch    = -1
 $script:DetailText   = ''
-$script:Locked       = $true    # 切り替えのロック（初回はロック中で始まる。状態は設定ファイルに保存）
+$script:Locked       = $true    # 切り替えのロック中か
+$script:LockEnabled  = $true    # ロックを使うか（「設定」で変更）
+$script:AutoLockSeconds   = 30  # 切り替え・解除のあと自動でロックするまでの秒数（0 = 自動ロックしない）
+$script:AutoLockRemaining = 0   # 自動ロックまでの残り秒数
+$script:LockOnDeactivate  = $true  # ほかのウィンドウに移ったらすぐロックするか
+$script:ConfirmWhenLocked = $true  # ロック中に切替ボタンを押したら、確認してから切り替えるか（false = 切り替えない）
 
 $FontName  = 'Yu Gothic UI'
 $UiFont    = New-Object Drawing.Font($FontName, 10)
@@ -160,7 +188,7 @@ function Get-ProfileSummary($p) {
         $L.Add('DNS: ' + $(if (@($p.Dns).Count) { @($p.Dns) -join ', ' } else { '(なし)' }))
     }
     $L.Add('')
-    $L.Add($(if ($script:Locked) { 'ロック中のため切り替えできません（右上のボタンで解除）' } else { 'クリックでこの設定に切り替えます' }))
+    $L.Add($(if (-not $script:Locked) { 'クリックでこの設定に切り替えます' } elseif ($script:ConfirmWhenLocked) { 'ロック中：クリックすると確認してから切り替えます' } else { 'ロック中のため切り替えできません（右上のボタンで解除）' }))
     $L -join "`r`n"
 }
 
@@ -258,6 +286,13 @@ function Import-Config {
             $json = Get-Content -Path $script:ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
             $script:Adapter = [string]$json.Adapter
             $script:Locked  = if ($null -eq $json.Locked) { $true } else { [bool]$json.Locked }
+            if ($null -ne $json.LockEnabled) { $script:LockEnabled = [bool]$json.LockEnabled }
+            if ($null -ne $json.AutoLockSeconds) {
+                $n = 0
+                if ([int]::TryParse([string]$json.AutoLockSeconds, [ref]$n) -and $n -ge 0 -and $n -le 3600) { $script:AutoLockSeconds = $n }
+            }
+            if ($null -ne $json.LockOnDeactivate)  { $script:LockOnDeactivate  = [bool]$json.LockOnDeactivate }
+            if ($null -ne $json.ConfirmWhenLocked) { $script:ConfirmWhenLocked = [bool]$json.ConfirmWhenLocked }
             $skipped = @()
             foreach ($p in @($json.Profiles)) {
                 if ($null -eq $p) { continue }
@@ -279,7 +314,12 @@ function Import-Config {
 
 function Export-Config {
     if (-not $script:IsAdmin) { return }   # 閲覧のみモードでは保存しない
-    $obj = [ordered]@{ Adapter = $script:Adapter; Locked = $script:Locked; Profiles = @($script:Profiles) }
+    $obj = [ordered]@{
+        Adapter = $script:Adapter; Locked = $script:Locked
+        LockEnabled = $script:LockEnabled; AutoLockSeconds = $script:AutoLockSeconds
+        LockOnDeactivate = $script:LockOnDeactivate; ConfirmWhenLocked = $script:ConfirmWhenLocked
+        Profiles = @($script:Profiles)
+    }
     try {
         $obj | ConvertTo-Json -Depth 5 | Set-Content -Path $script:ConfigPath -Encoding UTF8 -ErrorAction Stop
     } catch {
@@ -752,10 +792,22 @@ function Show-ProfileDialog($p, [string]$caption) {
 # ============================================================
 function Invoke-ApplyProfile([int]$i) {
     $p = $script:Profiles[$i]
-    if ($script:Locked) {
-        [System.Media.SystemSounds]::Beep.Play()
-        Set-Status "ロック中のため「$($p.Name)」に切り替えませんでした。切り替えるときは右上の「ロック中」ボタンを押して解除してください" 'warn'
-        return
+    if ($script:LockEnabled -and $script:Locked) {
+        if (-not $script:ConfirmWhenLocked) {
+            [System.Media.SystemSounds]::Beep.Play()
+            Set-Status "ロック中のため「$($p.Name)」に切り替えませんでした。切り替えるときは右上の「ロック中」ボタンを押して解除してください" 'warn'
+            return
+        }
+        # ロック中は確認してから切り替える（既定のボタンは「いいえ」。Enter の押し間違いでは切り替わらない）
+        $r = [Windows.Forms.MessageBox]::Show(
+            "ロック中です。次の設定に切り替えますか？`r`n`r`n　$($p.Name)`r`n　$(Get-ProfileSubText $p)`r`n`r`n（切り替えたあともロック中のままです）",
+            'IP切替ツール - 切り替えの確認',
+            [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Question,
+            [Windows.Forms.MessageBoxDefaultButton]::Button2)
+        if ($r -ne [Windows.Forms.DialogResult]::Yes) {
+            Set-Status '切り替えをキャンセルしました（ロック中のまま）' 'info'
+            return
+        }
     }
     if (-not (Confirm-Admin)) { return }
     if (-not $script:Adapter) { Show-Message '上の「ネットワーク」で使うアダプターを選んでください' 'Warning'; return }
@@ -780,6 +832,7 @@ function Invoke-ApplyProfile([int]$i) {
         $form.Enabled = $true
         $form.UseWaitCursor = $false
         Update-Current
+        Start-AutoLock      # 切り替えたら、そこから数え直して自動ロック
     }
 }
 
@@ -899,7 +952,7 @@ function New-ProfileCard([int]$i, $p) {
     $main.BackColor = $Clr.White
     $main.Text      = ''
     $main.Tag       = $i
-    $main.Cursor    = $(if ($script:Locked) { [Windows.Forms.Cursors]::No } else { [Windows.Forms.Cursors]::Hand })
+    $main.Cursor    = $(if ($script:Locked -and -not $script:ConfirmWhenLocked) { [Windows.Forms.Cursors]::No } else { [Windows.Forms.Cursors]::Hand })
     $main.ContextMenuStrip = New-ProfileMenu $i
     $main.Add_Paint($PaintCard)
     $main.Add_Click({ Invoke-ApplyProfile ([int]$this.Tag) })
@@ -959,33 +1012,193 @@ function Update-CardHighlight {
 #  切り替えのロック
 # ============================================================
 function Update-LockUi {
+    if (-not $script:LockEnabled) {
+        $btnLock.Visible = $false
+        $grpP.Text = '切り替えボタン（押すとすぐ切り替わります／ロックなし）'
+        return
+    }
+    $btnLock.Visible = $true
     if ($script:Locked) {
         $btnLock.Text      = 'ロック中（切替できません）'
         $btnLock.BackColor = $Clr.OrangeBg
         $btnLock.ForeColor = [Drawing.Color]::FromArgb(120, 70, 0)
         $btnLock.FlatAppearance.BorderColor = $Clr.Orange
-        $grpP.Text = '切り替えボタン（ロック中：右上のボタンで解除すると切り替えできます）'
+        $grpP.Text = if ($script:ConfirmWhenLocked) { '切り替えボタン（ロック中：押すと確認してから切り替えます）' } else { '切り替えボタン（ロック中：右上のボタンで解除すると切り替えできます）' }
         $script:Tip.SetToolTip($btnLock, '押すとロックを解除して、IP を切り替えられるようにします')
     } else {
-        $btnLock.Text      = 'ロック解除中（切替できます）'
+        $btnLock.Text      = if ($script:AutoLockRemaining -gt 0) { "ロック解除中（あと $($script:AutoLockRemaining) 秒）" } else { 'ロック解除中（切替できます）' }
         $btnLock.BackColor = $Clr.GreenBg
         $btnLock.ForeColor = $Clr.GreenDark
         $btnLock.FlatAppearance.BorderColor = $Clr.Green
         $grpP.Text = '切り替えボタン（押すとすぐ切り替わります）'
-        $script:Tip.SetToolTip($btnLock, '押すとロックして、誤って IP を切り替えないようにします')
+        $tipText = '押すとロックして、誤って IP を切り替えないようにします'
+        if ($script:AutoLockSeconds -gt 0) { $tipText += "`r`n（解除・切り替えのあと $($script:AutoLockSeconds) 秒で自動的にロックします）" }
+        $script:Tip.SetToolTip($btnLock, $tipText)
     }
 }
 
-function Switch-Lock {
-    $script:Locked = -not $script:Locked
+# ロック状態が変わったときの画面の更新をまとめて行う
+function Update-AfterLockChange {
     Export-Config
     Update-LockUi
     Update-ProfileButtons
     Update-Current
+}
+
+function Start-AutoLock {
+    if (-not $script:LockEnabled -or $script:Locked -or $script:AutoLockSeconds -le 0) { return }
+    $script:AutoLockRemaining = $script:AutoLockSeconds
+    $lockTimer.Stop()
+    $lockTimer.Start()
+    Update-LockUi
+}
+
+function Stop-AutoLock {
+    $lockTimer.Stop()
+    $script:AutoLockRemaining = 0
+}
+
+function Switch-Lock {
+    $script:Locked = -not $script:Locked
+    if ($script:Locked) { Stop-AutoLock }
+    Update-AfterLockChange
     if ($script:Locked) {
         Set-Status 'ロックしました。IP の切り替えはできません（ボタンの登録・編集はできます）' 'info'
+    } elseif ($script:AutoLockSeconds -gt 0) {
+        Start-AutoLock
+        Set-Status "ロックを解除しました。ボタンを押すと IP が切り替わります（$($script:AutoLockSeconds) 秒操作がないと自動でロック）" 'warn'
     } else {
         Set-Status 'ロックを解除しました。ボタンを押すと IP が切り替わります。作業が終わったらロックしてください' 'warn'
+    }
+}
+
+# 起動時のロック状態：ロックを使わない設定なら解除、自動ロックありならロック中で始める
+function Initialize-LockState {
+    if (-not $script:LockEnabled) { $script:Locked = $false }
+    elseif ($script:AutoLockSeconds -gt 0) { $script:Locked = $true }
+}
+
+# ============================================================
+#  設定ダイアログ（ロックを使うか、自動ロックまでの秒数）
+# ============================================================
+function Show-SettingsDialog {
+    $d = New-Object Windows.Forms.Form
+    $d.Text            = '設定'
+    $d.Font            = $UiFont
+    $d.FormBorderStyle = 'FixedDialog'
+    $d.MaximizeBox     = $false
+    $d.MinimizeBox     = $false
+    $d.ShowInTaskbar   = $false
+    $d.StartPosition   = 'CenterParent'
+    $d.ClientSize      = New-Object Drawing.Size(520, 392)
+
+    $grp = New-Object Windows.Forms.GroupBox
+    $grp.Text     = '誤操作防止のロック（対象は IP の切り替えだけ）'
+    $grp.Location = New-Object Drawing.Point(16, 12)
+    $grp.Size     = New-Object Drawing.Size(488, 316)
+
+    $rbOn = New-Object Windows.Forms.RadioButton
+    $rbOn.Text     = 'ロックを使う（推奨）'
+    $rbOn.AutoSize = $true
+    $rbOn.Location = New-Object Drawing.Point(16, 28)
+
+    $lbl1 = New-UiLabel '切り替え・ロック解除のあと、自動でロックするまで' 40 60
+    $num = New-Object Windows.Forms.NumericUpDown
+    $num.Minimum  = 0
+    $num.Maximum  = 3600
+    $num.Width    = 80
+    $num.Location = New-Object Drawing.Point(40, 84)
+    $num.Value    = [decimal]$script:AutoLockSeconds
+    $lbl2 = New-UiLabel '秒（0 にすると時間ではロックしない）' 128 87
+
+    $chkDeact = New-Object Windows.Forms.CheckBox
+    $chkDeact.Text     = 'ほかのウィンドウに移ったら、すぐロックする（推奨）'
+    $chkDeact.AutoSize = $true
+    $chkDeact.Location = New-Object Drawing.Point(40, 118)
+    $chkDeact.Checked  = $script:LockOnDeactivate
+
+    $lbl3 = New-UiLabel 'ロック中に切替ボタンを押したとき' 40 152
+    $pnlMode = New-Object Windows.Forms.Panel
+    $pnlMode.Location = New-Object Drawing.Point(52, 174)
+    $pnlMode.Size     = New-Object Drawing.Size(420, 58)
+    $rbConfirm = New-Object Windows.Forms.RadioButton
+    $rbConfirm.Text     = '確認してから切り替える（推奨）'
+    $rbConfirm.AutoSize = $true
+    $rbConfirm.Location = New-Object Drawing.Point(4, 2)
+    $rbBlock = New-Object Windows.Forms.RadioButton
+    $rbBlock.Text     = '切り替えない（右上のボタンでロックを解除してから押す）'
+    $rbBlock.AutoSize = $true
+    $rbBlock.Location = New-Object Drawing.Point(4, 30)
+    $pnlMode.Controls.AddRange(@($rbConfirm, $rbBlock))
+    if ($script:ConfirmWhenLocked) { $rbConfirm.Checked = $true } else { $rbBlock.Checked = $true }
+
+    $rbOff = New-Object Windows.Forms.RadioButton
+    $rbOff.Text     = 'ロックを使わない（ボタンを押すとすぐ切り替わる）'
+    $rbOff.AutoSize = $true
+    $rbOff.Location = New-Object Drawing.Point(16, 248)
+
+    $hint = New-UiLabel 'ロックを使わない場合は、右上のロックボタンが表示されなくなります。' 40 278 -Sub
+
+    $grp.Controls.AddRange(@($rbOn, $lbl1, $num, $lbl2, $chkDeact, $lbl3, $pnlMode, $rbOff, $hint))
+    $d.Controls.Add($grp)
+
+    $ok = New-Object Windows.Forms.Button
+    $ok.Text     = '保存'
+    $ok.Font     = $UiBold
+    $ok.Location = New-Object Drawing.Point(306, 342)
+    $ok.Size     = New-Object Drawing.Size(94, 38)
+    $cancel = New-Object Windows.Forms.Button
+    $cancel.Text         = 'キャンセル'
+    $cancel.Location     = New-Object Drawing.Point(410, 342)
+    $cancel.Size         = New-Object Drawing.Size(94, 38)
+    $cancel.DialogResult = [Windows.Forms.DialogResult]::Cancel
+    $d.Controls.Add($ok)
+    $d.Controls.Add($cancel)
+    $d.AcceptButton = $ok
+    $d.CancelButton = $cancel
+
+    if ($script:LockEnabled) { $rbOn.Checked = $true } else { $rbOff.Checked = $true }
+    $toggle = { foreach ($c in @($lbl1, $num, $lbl2, $chkDeact, $lbl3, $pnlMode)) { $c.Enabled = $rbOn.Checked } }
+    $rbOn.Add_CheckedChanged($toggle)
+    & $toggle
+
+    $ok.Add_Click({
+        $d.Tag = @{
+            Enabled = $rbOn.Checked
+            Seconds = [int]$num.Value
+            Deact   = $chkDeact.Checked
+            Confirm = $rbConfirm.Checked
+        }
+        $d.DialogResult = [Windows.Forms.DialogResult]::OK
+    })
+
+    $result = $d.ShowDialog($form)
+    $value  = $d.Tag
+    $d.Dispose()
+    if ($result -eq [Windows.Forms.DialogResult]::OK) { return $value }
+    return $null
+}
+
+function Invoke-Settings {
+    if (-not (Confirm-Admin)) { return }
+    $r = Show-SettingsDialog
+    if (-not $r) { return }
+    $script:LockEnabled       = [bool]$r.Enabled
+    $script:AutoLockSeconds   = [int]$r.Seconds
+    $script:LockOnDeactivate  = [bool]$r.Deact
+    $script:ConfirmWhenLocked = [bool]$r.Confirm
+    Stop-AutoLock
+    $script:Locked = $script:LockEnabled      # 設定を変えたら、ロックを使う場合はロック中から始める
+    Update-AfterLockChange
+    if (-not $script:LockEnabled) {
+        Set-Status 'ロックを使わない設定にしました。ボタンを押すとすぐ切り替わります' 'warn'
+    } else {
+        $parts = @()
+        if ($script:AutoLockSeconds -gt 0) { $parts += "切り替え・解除のあと $($script:AutoLockSeconds) 秒" }
+        if ($script:LockOnDeactivate)      { $parts += 'ほかのウィンドウに移ったとき' }
+        $when = if ($parts.Count) { ($parts -join '、') + 'に自動ロック' } else { '自動ロックなし' }
+        $how  = if ($script:ConfirmWhenLocked) { 'ロック中は確認してから切り替え' } else { 'ロック中は切り替え不可' }
+        Set-Status "ロックの設定を保存しました（$when。$how）" 'info'
     }
 }
 
@@ -1185,7 +1398,13 @@ $btnCopy.Location = New-Object Drawing.Point(($W - 192), 12)
 $btnCopy.Size     = New-Object Drawing.Size(180, 40)
 $btnCopy.Anchor   = 'Top, Right'
 
-$pnlActions.Controls.AddRange(@($btnAdd, $btnCapture, $btnToggle, $btnCopy))
+$btnSettings = New-Object Windows.Forms.Button
+$btnSettings.Text     = '設定'
+$btnSettings.Location = New-Object Drawing.Point(432, 12)
+$btnSettings.Size     = New-Object Drawing.Size(90, 40)
+
+$pnlActions.Controls.AddRange(@($btnAdd, $btnCapture, $btnSettings, $btnToggle, $btnCopy))
+$script:Tip.SetToolTip($btnSettings, 'ロックを使うか、自動でロックするまでの秒数を設定します')
 $script:Tip.SetToolTip($btnCopy, 'ネットワーク設定の詳細をテキストでコピーします（問い合わせ時の貼り付け用）')
 
 $script:Tip.SetToolTip($btnAdd, 'タイトルとIP設定を入力して、切り替えボタンを1つ追加します')
@@ -1230,6 +1449,8 @@ $lblBadge.Add_Click({ if (-not $script:IsAdmin) { [void](Confirm-Admin) } })
 
 $btnLock.Add_Click({ Switch-Lock })
 
+$btnSettings.Add_Click({ Invoke-Settings })
+
 $btnCopy.Add_Click({
     if ($script:DetailText) {
         [Windows.Forms.Clipboard]::SetText($script:DetailText)
@@ -1271,13 +1492,45 @@ $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 10000
 $timer.Add_Tick({ Update-Current })
 $form.Add_Shown({ Resize-DetailColumns; $timer.Start() })
-$form.Add_FormClosed({ $timer.Stop() })
+# 自動ロック用（1 秒ごとに残り秒数を減らし、0 になったらロック）
+$lockTimer = New-Object Windows.Forms.Timer
+$lockTimer.Interval = 1000
+$lockTimer.Add_Tick({
+    $script:AutoLockRemaining--
+    if ($script:AutoLockRemaining -le 0) {
+        Stop-AutoLock
+        if ($script:LockEnabled -and -not $script:Locked) {
+            $script:Locked = $true
+            Update-AfterLockChange
+            Set-Status "自動でロックしました（$($script:AutoLockSeconds) 秒経過）" 'info'
+        }
+    } else {
+        Update-LockUi
+    }
+})
+
+# ほかのウィンドウに移ったらロック（このツール自身の確認画面などでは反応しないよう、少し待ってから手前のウィンドウを確かめる）
+$deactTimer = New-Object Windows.Forms.Timer
+$deactTimer.Interval = 400
+$deactTimer.Add_Tick({
+    $deactTimer.Stop()
+    if (-not $script:LockEnabled -or -not $script:LockOnDeactivate -or $script:Locked) { return }
+    if (Test-OwnWindowActive) { return }
+    Stop-AutoLock
+    $script:Locked = $true
+    Update-AfterLockChange
+    Set-Status 'ほかのウィンドウに移ったのでロックしました（画面の確認・コピーはそのままできます）' 'info'
+})
+$form.Add_Deactivate({ $deactTimer.Stop(); $deactTimer.Start() })
+
+$form.Add_FormClosed({ $timer.Stop(); $lockTimer.Stop(); $deactTimer.Stop() })
 
 # ---------- 起動 ----------
 # 画面を出さずに落ちると原因が分からないので、起動時の想定外エラーはダイアログで出す
 try {
     Update-Badge
     Import-Config
+    Initialize-LockState
     Update-LockUi
     Update-ProfileButtons
     Update-AdapterList
@@ -1288,6 +1541,8 @@ try {
         Set-Status '閲覧のみモードです。切り替えるには右上の「閲覧のみ ▶ 管理者で開く」を押してください' 'warn'
     } elseif (Test-UnsafeLocation) {
         Set-Status '※ このスクリプトは一般ユーザーでも書き換えできる場所にあります。C:\Program Files\IPSwitcher への移動を推奨します' 'warn'
+    } elseif ($script:Locked -and $script:ConfirmWhenLocked) {
+        Set-Status 'ロック中です。ボタンを押すと確認してから切り替えます（右上のボタンで解除すると確認なしで切り替え）' 'info'
     } elseif ($script:Locked) {
         Set-Status 'ロック中です。IP を切り替えるときは、右上の「ロック中」ボタンを押して解除してください' 'info'
     } else {
