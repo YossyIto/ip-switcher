@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+data/*
+!data/.gitkeep
+.DS_Store
+
+# 実行時に作られるボタン設定（IP などを含む）
+ipswitcher_profiles.json
+ipswitcher_profiles.json.bak

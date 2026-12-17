@@ -1,0 +1,2 @@
+# PowerShell は CRLF・BOM のまま保つ（git の改行変換をしない）
+*.ps1 -text
