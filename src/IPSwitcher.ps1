@@ -1,10 +1,11 @@
 ﻿<#
-  IPSwitcher.ps1  -  ボタン登録式 IP切替ツール  v1.3
+  IPSwitcher.ps1  -  ボタン登録式 IP切替ツール  v1.4
   対象: Windows 10 / 11 (Windows PowerShell 5.1)
 
   ・ボタンごとに「タイトル」「メモ」「IP設定」を登録して、押すだけで切替
   ・画面上部に「今どの設定か」を大きく表示、下部にネットワーク設定の詳細
   ・各ボタンの「編集 ▼」から編集・複製・並べ替え・削除（右クリックでも可）
+  ・誤操作防止のロック：ロック中は IP の切り替えができない（右上のボタンで解除／ロック）
   ・プロファイルは同じフォルダの ipswitcher_profiles.json に自動保存
   ・管理者で起動できなかったとき（UAC で「いいえ」等）は閲覧のみモードで起動
   ※ このファイルは「UTF-8 (BOM 付き)」で保存すること
@@ -64,6 +65,7 @@ $script:Profiles     = New-Object System.Collections.ArrayList
 $script:Loading      = $false
 $script:LastMatch    = -1
 $script:DetailText   = ''
+$script:Locked       = $true    # 切り替えのロック（初回はロック中で始まる。状態は設定ファイルに保存）
 
 $FontName  = 'Yu Gothic UI'
 $UiFont    = New-Object Drawing.Font($FontName, 10)
@@ -158,7 +160,7 @@ function Get-ProfileSummary($p) {
         $L.Add('DNS: ' + $(if (@($p.Dns).Count) { @($p.Dns) -join ', ' } else { '(なし)' }))
     }
     $L.Add('')
-    $L.Add('クリックでこの設定に切り替えます')
+    $L.Add($(if ($script:Locked) { 'ロック中のため切り替えできません（右上のボタンで解除）' } else { 'クリックでこの設定に切り替えます' }))
     $L -join "`r`n"
 }
 
@@ -255,6 +257,7 @@ function Import-Config {
         try {
             $json = Get-Content -Path $script:ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
             $script:Adapter = [string]$json.Adapter
+            $script:Locked  = if ($null -eq $json.Locked) { $true } else { [bool]$json.Locked }
             $skipped = @()
             foreach ($p in @($json.Profiles)) {
                 if ($null -eq $p) { continue }
@@ -276,7 +279,7 @@ function Import-Config {
 
 function Export-Config {
     if (-not $script:IsAdmin) { return }   # 閲覧のみモードでは保存しない
-    $obj = [ordered]@{ Adapter = $script:Adapter; Profiles = @($script:Profiles) }
+    $obj = [ordered]@{ Adapter = $script:Adapter; Locked = $script:Locked; Profiles = @($script:Profiles) }
     try {
         $obj | ConvertTo-Json -Depth 5 | Set-Content -Path $script:ConfigPath -Encoding UTF8 -ErrorAction Stop
     } catch {
@@ -749,6 +752,11 @@ function Show-ProfileDialog($p, [string]$caption) {
 # ============================================================
 function Invoke-ApplyProfile([int]$i) {
     $p = $script:Profiles[$i]
+    if ($script:Locked) {
+        [System.Media.SystemSounds]::Beep.Play()
+        Set-Status "ロック中のため「$($p.Name)」に切り替えませんでした。切り替えるときは右上の「ロック中」ボタンを押して解除してください" 'warn'
+        return
+    }
     if (-not (Confirm-Admin)) { return }
     if (-not $script:Adapter) { Show-Message '上の「ネットワーク」で使うアダプターを選んでください' 'Warning'; return }
 
@@ -891,7 +899,7 @@ function New-ProfileCard([int]$i, $p) {
     $main.BackColor = $Clr.White
     $main.Text      = ''
     $main.Tag       = $i
-    $main.Cursor    = [Windows.Forms.Cursors]::Hand
+    $main.Cursor    = $(if ($script:Locked) { [Windows.Forms.Cursors]::No } else { [Windows.Forms.Cursors]::Hand })
     $main.ContextMenuStrip = New-ProfileMenu $i
     $main.Add_Paint($PaintCard)
     $main.Add_Click({ Invoke-ApplyProfile ([int]$this.Tag) })
@@ -940,10 +948,44 @@ function Update-CardHighlight {
             $main.BackColor = $Clr.GreenBg
             $main.FlatAppearance.BorderColor = $Clr.Green
         } else {
-            $main.BackColor = $Clr.White
+            $main.BackColor = $(if ($script:Locked) { $Clr.FormBg } else { $Clr.White })
             $main.FlatAppearance.BorderColor = $Clr.Border
         }
         $main.Invalidate()
+    }
+}
+
+# ============================================================
+#  切り替えのロック
+# ============================================================
+function Update-LockUi {
+    if ($script:Locked) {
+        $btnLock.Text      = 'ロック中（切替できません）'
+        $btnLock.BackColor = $Clr.OrangeBg
+        $btnLock.ForeColor = [Drawing.Color]::FromArgb(120, 70, 0)
+        $btnLock.FlatAppearance.BorderColor = $Clr.Orange
+        $grpP.Text = '切り替えボタン（ロック中：右上のボタンで解除すると切り替えできます）'
+        $script:Tip.SetToolTip($btnLock, '押すとロックを解除して、IP を切り替えられるようにします')
+    } else {
+        $btnLock.Text      = 'ロック解除中（切替できます）'
+        $btnLock.BackColor = $Clr.GreenBg
+        $btnLock.ForeColor = $Clr.GreenDark
+        $btnLock.FlatAppearance.BorderColor = $Clr.Green
+        $grpP.Text = '切り替えボタン（押すとすぐ切り替わります）'
+        $script:Tip.SetToolTip($btnLock, '押すとロックして、誤って IP を切り替えないようにします')
+    }
+}
+
+function Switch-Lock {
+    $script:Locked = -not $script:Locked
+    Export-Config
+    Update-LockUi
+    Update-ProfileButtons
+    Update-Current
+    if ($script:Locked) {
+        Set-Status 'ロックしました。IP の切り替えはできません（ボタンの登録・編集はできます）' 'info'
+    } else {
+        Set-Status 'ロックを解除しました。ボタンを押すと IP が切り替わります。作業が終わったらロックしてください' 'warn'
     }
 }
 
@@ -1033,8 +1075,16 @@ $btnRefresh.Size     = New-Object Drawing.Size(150, 32)
 
 $lblBadge = New-Object Windows.Forms.Label
 $lblBadge.AutoSize  = $false
-$lblBadge.Size      = New-Object Drawing.Size(210, 30)
-$lblBadge.Location  = New-Object Drawing.Point(($W - 226), 10)
+$lblBadge.Size      = New-Object Drawing.Size(210, 26)
+$lblBadge.Location  = New-Object Drawing.Point(($W - 226), 50)
+
+$btnLock = New-Object Windows.Forms.Button
+$btnLock.Size      = New-Object Drawing.Size(210, 34)
+$btnLock.Location  = New-Object Drawing.Point(($W - 226), 9)
+$btnLock.Anchor    = 'Top, Right'
+$btnLock.Font      = $UiBold
+$btnLock.FlatStyle = 'Flat'
+$btnLock.FlatAppearance.BorderSize = 2
 $lblBadge.Anchor    = 'Top, Right'
 $lblBadge.TextAlign = 'MiddleCenter'
 $lblBadge.Font      = $UiBold
@@ -1061,7 +1111,7 @@ $headerLine.Dock      = 'Bottom'
 $headerLine.Height    = 1
 $headerLine.BackColor = $Clr.Border
 
-$header.Controls.AddRange(@($lblNet, $cmb, $btnRefresh, $lblBadge, $pnlIndicator, $lblNowCap, $lblNowName, $lblNowDetail, $headerLine))
+$header.Controls.AddRange(@($lblNet, $cmb, $btnRefresh, $btnLock, $lblBadge, $pnlIndicator, $lblNowCap, $lblNowName, $lblNowDetail, $headerLine))
 
 # --- 中央：上＝切り替えボタン、下＝ネットワーク設定の詳細（境目はドラッグで調整可） ---
 $split = New-Object Windows.Forms.SplitContainer
@@ -1178,6 +1228,8 @@ $btnRefresh.Add_Click({
 
 $lblBadge.Add_Click({ if (-not $script:IsAdmin) { [void](Confirm-Admin) } })
 
+$btnLock.Add_Click({ Switch-Lock })
+
 $btnCopy.Add_Click({
     if ($script:DetailText) {
         [Windows.Forms.Clipboard]::SetText($script:DetailText)
@@ -1226,6 +1278,7 @@ $form.Add_FormClosed({ $timer.Stop() })
 try {
     Update-Badge
     Import-Config
+    Update-LockUi
     Update-ProfileButtons
     Update-AdapterList
     Update-Current
@@ -1235,6 +1288,8 @@ try {
         Set-Status '閲覧のみモードです。切り替えるには右上の「閲覧のみ ▶ 管理者で開く」を押してください' 'warn'
     } elseif (Test-UnsafeLocation) {
         Set-Status '※ このスクリプトは一般ユーザーでも書き換えできる場所にあります。C:\Program Files\IPSwitcher への移動を推奨します' 'warn'
+    } elseif ($script:Locked) {
+        Set-Status 'ロック中です。IP を切り替えるときは、右上の「ロック中」ボタンを押して解除してください' 'info'
     } else {
         Set-Status 'ボタンを押すと、その設定に切り替わります。変更・削除は各ボタン右の「編集 ▼」から' 'info'
     }

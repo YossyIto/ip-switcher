@@ -10,7 +10,7 @@ related: []          # 例：box_thought:draft/xxx.md / box_research:research/yy
 
 Windows の IP アドレス設定を、登録したボタンを1回押すだけで切り替える GUI ツール（PowerShell + Windows Forms）。
 
-- 本体：[src/IPSwitcher.ps1](src/IPSwitcher.ps1)（v1.3）
+- 本体：[src/IPSwitcher.ps1](src/IPSwitcher.ps1)（v1.4）
 - 取扱手順書：[docs/manual.md](docs/manual.md)
 - 設計メモ：[docs/design.md](docs/design.md) / 決めたこと：[docs/decisions.md](docs/decisions.md)
 
@@ -33,7 +33,7 @@ Windows の IP アドレス設定を、登録したボタンを1回押すだけ�
    ```
    %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Program Files\IPSwitcher\IPSwitcher.ps1"
    ```
-3. 起動 → UAC で「はい」→ ボタンを押すと切り替わる
+3. 起動 → UAC で「はい」→ 右上の「ロック中」を押して解除 → ボタンを押すと切り替わる（終わったらロックに戻す）
 
 ボタンの設定は同じフォルダーの `ipswitcher_profiles.json` に自動保存される。
 
