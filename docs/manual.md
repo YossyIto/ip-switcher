@@ -9,6 +9,7 @@
 | 必要なもの | Windows 標準の PowerShell 5.1（追加インストールは不要） |
 | 必要な権限 | 管理者権限（IP の変更に必須。設定の確認だけなら不要） |
 | ツール本体 | `IPSwitcher.ps1`（v1.5、配布されたファイル） |
+| 起動用バッチ | `IPSwitcher.bat`（ダブルクリックでツールを起動。本体と同じフォルダーに置く） |
 | 設定の保存先 | ツールと同じフォルダーの `ipswitcher_profiles.json` |
 
 > 注意：このツールは Windows 実機での動作確認がまだ済んでいません。最初は、切り替えても困らない環境（自宅の PC、検証用の PC など）で試してください。
@@ -93,7 +94,8 @@ IP アドレスの変更は、Windows では**管理者権限がないとでき�
 ## 1. 導入する（初回だけ）
 
 ### 1-1. ツールを取り出す
-1. 配布された `IPSwitcher.ps1` を「ダウンロード」フォルダーに置く（全文をテキストで受け取った場合は、メモ帳に貼り付ける）
+1. 配布された `IPSwitcher.ps1` と `IPSwitcher.bat`（起動用）を「ダウンロード」フォルダーに置く（全文をテキストで受け取った場合は、メモ帳に貼り付ける）
+   - `IPSwitcher.bat` は英数字だけのファイルなので、保存形式（BOM）は気にしなくてよい。BOM が必要なのは `IPSwitcher.ps1` だけ
 2. **「UTF-8 (BOM 付き)」で保存する**
    - メモ帳の場合：「名前を付けて保存」→ エンコードで「UTF-8 (BOM 付き)」→ ファイル名 `IPSwitcher.ps1`
    - BOM がないと、画面の文字化けや起動エラーになります
@@ -110,8 +112,8 @@ IP アドレスの変更は、Windows では**管理者権限がないとでき�
 ```powershell
 $dst = "C:\Program Files\IPSwitcher"
 New-Item -ItemType Directory -Path $dst -Force | Out-Null
-Copy-Item "$env:USERPROFILE\Downloads\IPSwitcher.ps1" $dst -Force
-Unblock-File "$dst\IPSwitcher.ps1"
+Copy-Item "$env:USERPROFILE\Downloads\IPSwitcher.ps1", "$env:USERPROFILE\Downloads\IPSwitcher.bat" $dst -Force
+Unblock-File "$dst\IPSwitcher.ps1", "$dst\IPSwitcher.bat"
 ```
 
 > **置き場所は必ず `C:\Program Files\IPSwitcher`** にしてください。
@@ -119,19 +121,24 @@ Unblock-File "$dst\IPSwitcher.ps1"
 
 ### 1-3. ショートカットを作る
 1. デスクトップで右クリック →「新規作成」→「ショートカット」
-2. 項目の場所に次を貼り付けて「次へ」
+2. 項目の場所に次を貼り付けて「次へ」（起動用バッチを指す）
    ```
-   %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Program Files\IPSwitcher\IPSwitcher.ps1"
+   "C:\Program Files\IPSwitcher\IPSwitcher.bat"
    ```
 3. 名前を「IP切替」にして「完了」
 4. （任意）アイコンの変更：ショートカットのプロパティ →「アイコンの変更」→ `C:\Windows\System32\netshell.dll`
-5. （任意）タスクバーにピン留めする
+5. （任意）タスクバーにピン留めしたい場合は、ショートカットのリンク先を次にする（バッチを指すショートカットはピン留めできないため）
+   ```
+   %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Program Files\IPSwitcher\IPSwitcher.ps1"
+   ```
+
+> ショートカットを作らず、`C:\Program Files\IPSwitcher\IPSwitcher.bat` を直接ダブルクリックしても起動できます。
 
 ---
 
 ## 2. 起動する【管理者】
 
-1. ショートカット「IP切替」をダブルクリック
+1. ショートカット「IP切替」（または `IPSwitcher.bat`）をダブルクリック
 2. UAC の確認（「このアプリがデバイスに変更を加えることを許可しますか？」）で **「はい」**
 3. ツールの画面が開く
 
@@ -396,6 +403,8 @@ Unblock-File "$dst\IPSwitcher.ps1"
 
 | 症状 | 原因 | 対処 |
 |---|---|---|
+| `IPSwitcher.bat` を開くと「IPSwitcher.ps1 was not found」と出る | バッチと本体が別のフォルダーにある／ZIP の中から開いた | 2 つを同じフォルダーに置く。ZIP は展開してから使う |
+| `IPSwitcher.bat` を開くと「Windows によって PC が保護されました」などの警告が出る | ダウンロードしたファイルにブロックが付いている | 1-2 の `Unblock-File` を実行する |
 | ボタンを押すと確認の画面が出る | ロック中 | 「はい」を押せば切り替わる。確認なしで続けて切り替えたいときは、右上のボタンでロックを解除する（4-1） |
 | ボタンを押しても切り替わらない（音が鳴り、黄色の帯に「ロック中のため～」と出る） | ロック中で、「切り替えない」設定になっている | 右上の「ロック中」ボタンを押して解除してから押す（4-1） |
 | ほかのアプリを触るとすぐロックされる | 「ほかのウィンドウに移ったらすぐロック」がオン | 必要なら「設定」でオフにする（4-4） |
@@ -423,12 +432,12 @@ Unblock-File "$dst\IPSwitcher.ps1"
 
 - **バックアップ**：このファイルを別の場所にコピーしておく
 - **別の PC に移す**：新しい PC で1章の導入を済ませてから、このファイルを同じフォルダーに上書きコピーする（管理者権限が必要）
-- **ツールを新しい版に更新する【管理者】**：`IPSwitcher.ps1` だけを上書きする。ボタンはそのまま引き継がれる
+- **ツールを新しい版に更新する【管理者】**：`IPSwitcher.ps1`（と `IPSwitcher.bat`）を上書きする。ボタンはそのまま引き継がれる
 
 ```powershell
 # 管理者の PowerShell（0-2）で実行（ツールの更新）
-Copy-Item "$env:USERPROFILE\Downloads\IPSwitcher.ps1" "C:\Program Files\IPSwitcher\" -Force
-Unblock-File "C:\Program Files\IPSwitcher\IPSwitcher.ps1"
+Copy-Item "$env:USERPROFILE\Downloads\IPSwitcher.ps1", "$env:USERPROFILE\Downloads\IPSwitcher.bat" "C:\Program Files\IPSwitcher\" -Force
+Unblock-File "C:\Program Files\IPSwitcher\IPSwitcher.ps1", "C:\Program Files\IPSwitcher\IPSwitcher.bat"
 ```
 
 ---

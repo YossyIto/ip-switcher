@@ -1,2 +1,3 @@
-# PowerShell は CRLF・BOM のまま保つ（git の改行変換をしない）
+# PowerShell・バッチは CRLF（.ps1 は BOM 付き）のまま保つ（git の改行変換をしない）
 *.ps1 -text
+*.bat -text

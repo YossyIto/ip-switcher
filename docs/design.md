@@ -31,6 +31,7 @@
   - IP の変更：`netsh interface ipv4 set address / set dnsservers / add dnsservers`
   - 状態の取得：`Get-NetAdapter` / `Get-NetIPInterface` / `Get-NetIPAddress` / `Get-NetRoute` / `Get-DnsClientServerAddress` / `Get-DnsClient` / `Get-NetConnectionProfile` / `Win32_NetworkAdapterConfiguration`
   - 画面：Windows Forms（ヘッダー＝現在の設定、中央上＝ボタン、中央下＝詳細の ListView、下＝操作ボタンとメッセージ帯）
+- `src/IPSwitcher.bat`：起動用バッチ。同じフォルダーの `IPSwitcher.ps1` を `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File` で起動するだけ。管理者への昇格（UAC）は ps1 側で行う（UAC を断ったときの閲覧のみモード、ネットワークドライブの検出、置き場所の警告を ps1 に一本化するため）。ps1 がなければメッセージを出して止まる
 - 設定ファイル：スクリプトと同じフォルダーの `ipswitcher_profiles.json`（実行時に作成。git 管理外）
 
 ## 安全面
@@ -48,6 +49,8 @@
 
 ## 動作確認（Windows 実機・未実施）
 - [ ] UTF-8 (BOM 付き) で配置して起動できる／文字化けしない
+- [ ] `IPSwitcher.bat` のダブルクリックで UAC が出て起動する。コマンドプロンプトの窓がすぐ閉じる
+- [ ] `IPSwitcher.bat` だけを別のフォルダーに置くと、見つからないメッセージで止まる
 - [ ] UAC「はい」で管理者モード、「いいえ」で閲覧のみモード
 - [ ] 初回起動はロック中。ロック中に切替ボタンを押すと音が鳴り、黄色の帯が出て切り替わらない
 - [ ] 右上のボタンでロック解除／ロックが切り替わる
