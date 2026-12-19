@@ -34,6 +34,14 @@
 - `src/IPSwitcher.bat`：起動用バッチ。同じフォルダーの `IPSwitcher.ps1` を `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File` で起動するだけ。管理者への昇格（UAC）は ps1 側で行う（UAC を断ったときの閲覧のみモード、ネットワークドライブの検出、置き場所の警告を ps1 に一本化するため）。ps1 がなければメッセージを出して止まる
 - 設定ファイル：スクリプトと同じフォルダーの `ipswitcher_profiles.json`（実行時に作成。git 管理外）
 
+## 起動の流れ（v1.6）
+1. PowerShell ①（管理者でない）：管理者か確認 → すぐ管理者で ② を起動して終了（画面部品の読み込みはしない）
+2. PowerShell ②（管理者）：Windows Forms を読み込み → 設定ファイル・ボタン・画面を準備 → `Application.Run` で画面を表示（「読み込み中…」）
+3. 画面が出たあと（Shown）：アダプター一覧と現在の設定を 1 回だけ取得、置き場所の権限を確認
+- 「ほかのウィンドウに移ったらロック」の判定は、C# のコンパイル（Add-Type -MemberDefinition）をやめ、`Form.ActiveForm` と `Application.EnterThreadModal`／`LeaveThreadModal` で数えた自分のモーダル画面の有無で行う（主画面を ShowDialog ではなく Application.Run で出すのはこのため）
+- ロックの切り替えでは現在の設定を取り直さない（ネットワークは変わらないため）
+- `-Trace` または環境変数 `IPSWITCHER_TRACE=1` で、各段階の経過時間（最初の PowerShell の起動から）を `%TEMP%\ipswitcher_trace.log` に記録。管理者で起動し直すときは `-T0`（最初の起動時刻）と `-Trace` を引き継ぐ
+
 ## 安全面
 - 推奨の置き場所は `C:\Program Files\IPSwitcher`（一般ユーザーが書き換えられない場所）。起動時に ACL を確認し、危ない置き場所なら警告する
 - `powershell.exe` はフルパスで起動（PATH の偽物対策）
@@ -50,6 +58,10 @@
 ## 動作確認（Windows 実機・未実施）
 - [ ] UTF-8 (BOM 付き) で配置して起動できる／文字化けしない
 - [ ] `IPSwitcher.bat` のダブルクリックで UAC が出て起動する。コマンドプロンプトの窓がすぐ閉じる
+- [ ] 画面が先に出て「読み込み中…」→ 現在の設定が表示される
+- [ ] `IPSWITCHER_TRACE=1` で起動すると `%TEMP%\ipswitcher_trace.log` に両方の PowerShell の記録が残る
+- [ ] v1.5 と比べて起動が速くなったか（ログで比較）
+- [ ] 自分の確認画面（削除の確認・切り替えの確認・エラー表示）を出してもロックされず、ほかのアプリに移るとロックされる
 - [ ] `IPSwitcher.bat` だけを別のフォルダーに置くと、見つからないメッセージで止まる
 - [ ] UAC「はい」で管理者モード、「いいえ」で閲覧のみモード
 - [ ] 初回起動はロック中。ロック中に切替ボタンを押すと音が鳴り、黄色の帯が出て切り替わらない

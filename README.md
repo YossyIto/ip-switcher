@@ -10,7 +10,7 @@ related: []          # 例：box_thought:draft/xxx.md / box_research:research/yy
 
 Windows の IP アドレス設定を、登録したボタンを1回押すだけで切り替える GUI ツール（PowerShell + Windows Forms）。
 
-- 本体：[src/IPSwitcher.ps1](src/IPSwitcher.ps1)（v1.5）
+- 本体：[src/IPSwitcher.ps1](src/IPSwitcher.ps1)（v1.6）
 - 起動用バッチ：[src/IPSwitcher.bat](src/IPSwitcher.bat)（本体と同じフォルダーに置いてダブルクリック）
 - 取扱手順書：[docs/manual.md](docs/manual.md)
 - ユースケース：[docs/usecases.md](docs/usecases.md)

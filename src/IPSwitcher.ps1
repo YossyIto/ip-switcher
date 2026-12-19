@@ -1,5 +1,5 @@
 ﻿<#
-  IPSwitcher.ps1  -  ボタン登録式 IP切替ツール  v1.5
+  IPSwitcher.ps1  -  ボタン登録式 IP切替ツール  v1.6
   対象: Windows 10 / 11 (Windows PowerShell 5.1)
 
   ・ボタンごとに「タイトル」「メモ」「IP設定」を登録して、押すだけで切替
@@ -13,39 +13,34 @@
   ・管理者で起動できなかったとき（UAC で「いいえ」等）は閲覧のみモードで起動
   ※ このファイルは「UTF-8 (BOM 付き)」で保存すること
   ※ 推奨配置先: C:\Program Files\IPSwitcher\ （一般ユーザーが書き換えられない場所）
+  ※ 起動時間の確認：-Trace を付けて起動するか、環境変数 IPSWITCHER_TRACE=1 を設定して起動すると、
+     各段階の経過時間を %TEMP%\ipswitcher_trace.log に書き出す
 #>
-
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-[Windows.Forms.Application]::EnableVisualStyles()
-
-# 今いちばん手前のウィンドウがこのツールのものか調べる（ほかのアプリに移ったらロックするため）
-$script:CanCheckForeground = $true
-try {
-    Add-Type -Namespace IPSwitcher -Name Win32 -ErrorAction Stop -MemberDefinition @'
-[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
-'@
-} catch {
-    $script:CanCheckForeground = $false
-}
-
-function Test-OwnWindowActive {
-    if (-not $script:CanCheckForeground) { return ($null -ne [Windows.Forms.Form]::ActiveForm) }
-    $h = [IPSwitcher.Win32]::GetForegroundWindow()
-    if ($h -eq [IntPtr]::Zero) { return $false }
-    $procId = [uint32]0
-    [void][IPSwitcher.Win32]::GetWindowThreadProcessId($h, [ref]$procId)
-    return ($procId -eq $PID)
-}
-
-if (-not $PSCommandPath) {
-    [void][Windows.Forms.MessageBox]::Show('このスクリプトはファイルとして保存し、ショートカットから実行してください。', 'IP切替ツール')
-    exit
-}
+param(
+    [switch]$Trace,        # 起動時間のログを出す
+    [long]$T0 = 0          # 最初の PowerShell の起動時刻（管理者で起動し直したときに引き継ぐ）
+)
 
 # ============================================================
-#  管理者権限
+#  起動時間のログ（-Trace または IPSWITCHER_TRACE=1 のときだけ）
+# ============================================================
+$script:Trace = [bool]$Trace -or ($env:IPSWITCHER_TRACE -eq '1')
+if ($T0 -le 0) {
+    try { $T0 = [Diagnostics.Process]::GetCurrentProcess().StartTime.Ticks } catch { $T0 = [DateTime]::Now.Ticks }
+}
+$script:T0       = $T0
+$script:TraceLog = Join-Path $env:TEMP 'ipswitcher_trace.log'
+
+function Write-Trace([string]$step) {
+    if (-not $script:Trace) { return }
+    $ms = [long](([DateTime]::Now.Ticks - $script:T0) / 10000)
+    $line = '{0:yyyy-MM-dd HH:mm:ss.fff}  PID {1,6}  最初の起動から {2,6} ms  {3}' -f [DateTime]::Now, $PID, $ms, $step
+    try { Add-Content -Path $script:TraceLog -Value $line -Encoding UTF8 } catch { }
+}
+Write-Trace 'スクリプト開始'
+
+# ============================================================
+#  管理者権限（画面部品の読み込みより先に確認し、必要ならすぐ起動し直す）
 # ============================================================
 # PATH 上の偽 powershell.exe を拾わないよう、フルパスで指定する
 $script:PsExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -56,9 +51,10 @@ function Test-IsAdmin {
 }
 
 function Start-Elevated {
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"", '-T0', $script:T0)
+    if ($script:Trace) { $argList += '-Trace' }
     try {
-        Start-Process -FilePath $script:PsExe -Verb RunAs -WindowStyle Hidden -ErrorAction Stop -ArgumentList @(
-            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"")
+        Start-Process -FilePath $script:PsExe -Verb RunAs -WindowStyle Hidden -ErrorAction Stop -ArgumentList $argList
         return $true
     } catch {
         return $false   # UAC で「いいえ」を押した場合など
@@ -73,9 +69,40 @@ function Test-OnMappedDrive {
 }
 
 $script:IsAdmin    = Test-IsAdmin
-$script:CanElevate = -not (Test-OnMappedDrive)
-if (-not $script:IsAdmin -and $script:CanElevate) {
-    if (Start-Elevated) { exit }
+$script:CanElevate = $false
+if ($PSCommandPath) {
+    $script:CanElevate = -not (Test-OnMappedDrive)
+    if (-not $script:IsAdmin -and $script:CanElevate) {
+        if (Start-Elevated) {
+            Write-Trace '管理者で起動し直すため終了'
+            exit
+        }
+    }
+}
+
+# ============================================================
+#  画面部品の読み込み
+# ============================================================
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+Write-Trace '画面部品（Windows Forms）を読み込み'
+
+if (-not $PSCommandPath) {
+    [void][Windows.Forms.MessageBox]::Show('このスクリプトはファイルとして保存し、ショートカットから実行してください。', 'IP切替ツール')
+    exit
+}
+
+# このツール自身の画面（確認画面・設定画面など）が手前にあるか
+# （ほかのアプリに移ったらロックするため。C# のコンパイルを避け、.NET の仕組みだけで判定する）
+#  - 自分のフォームが手前なら Form.ActiveForm が入る
+#  - メッセージボックスなどのモーダル画面を出している間は、EnterThreadModal ～ LeaveThreadModal で数える
+$script:ModalDepth = 0
+[Windows.Forms.Application]::add_EnterThreadModal({ $script:ModalDepth++ })
+[Windows.Forms.Application]::add_LeaveThreadModal({ if ($script:ModalDepth -gt 0) { $script:ModalDepth-- } })
+
+function Test-OwnWindowActive {
+    return (($null -ne [Windows.Forms.Form]::ActiveForm) -or ($script:ModalDepth -gt 0))
 }
 
 # ============================================================
@@ -1084,7 +1111,7 @@ function Update-AfterLockChange {
     Export-Config
     Update-LockUi
     Update-ProfileButtons
-    Update-Current
+    Update-CardHighlight      # ロックの切り替えではネットワークは変わらないので、設定の取得はしない
 }
 
 function Start-AutoLock {
@@ -1241,6 +1268,21 @@ function Invoke-Settings {
         $when = if ($parts.Count) { ($parts -join '、') + 'に自動ロック' } else { '自動ロックなし' }
         $how  = if ($script:ConfirmWhenLocked) { 'ロック中は確認してから切り替え' } else { 'ロック中は切り替え不可' }
         Set-Status "ロックの設定を保存しました（$when。$how）" 'info'
+    }
+}
+
+# 起動時の案内（読み込みが終わってから表示）
+function Set-StartupStatus {
+    if (-not $script:IsAdmin) {
+        Set-Status '閲覧のみモードです。切り替えるには右上の「閲覧のみ（ここを押すと管理者で開き直す）」を押してください' 'warn'
+    } elseif (Test-UnsafeLocation) {
+        Set-Status '※ このスクリプトは一般ユーザーでも書き換えできる場所にあります。C:\Program Files\IPSwitcher への移動を推奨します' 'warn'
+    } elseif ($script:Locked -and $script:ConfirmWhenLocked) {
+        Set-Status 'ロック中です。ボタンを押すと確認してから切り替えます（右上のボタンで解除すると確認なしで切り替え）' 'info'
+    } elseif ($script:Locked) {
+        Set-Status 'ロック中です。IP を切り替えるときは、右上の「ロック中」ボタンを押して解除してください' 'info'
+    } else {
+        Set-Status 'ボタンを押すと、その設定に切り替わります。変更・削除は各ボタン右の「編集 ▼」から' 'info'
     }
 }
 
@@ -1481,7 +1523,8 @@ $cmb.Add_SelectedIndexChanged({
     $k = $cmb.SelectedIndex
     if ($k -lt 0 -or $k -ge $script:AdapterNames.Count) { return }
     $script:Adapter = $script:AdapterNames[$k]
-    if (-not $script:Loading) { Export-Config }
+    if ($script:Loading) { return }     # 一覧を作り直している最中は取得しない（呼び出し元で 1 回だけ取得する）
+    Export-Config
     Update-Current
 })
 
@@ -1537,7 +1580,26 @@ $btnCapture.Add_Click({
 $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 10000
 $timer.Add_Tick({ Update-Current })
-$form.Add_Shown({ Resize-DetailColumns; $timer.Start() })
+$form.Add_Shown({
+    Resize-DetailColumns
+    $form.Refresh()                       # 「読み込み中…」の画面を先に描く
+    Write-Trace '画面を表示'
+    try {
+        $form.UseWaitCursor = $true
+        Update-AdapterList
+        Write-Trace 'アダプター一覧を取得'
+        Update-Current
+        Write-Trace '現在の設定を取得'
+        if (-not (Test-Path $script:ConfigPath)) { Export-Config }
+        Set-StartupStatus
+        Write-Trace '起動完了'
+    } catch {
+        Show-Message "ネットワークの情報を読み込めませんでした。`r`n`r`n$($_.Exception.Message)" 'Error'
+    } finally {
+        $form.UseWaitCursor = $false
+        $timer.Start()
+    }
+})
 # 自動ロック用（1 秒ごとに残り秒数を減らし、0 になったらロック）
 $lockTimer = New-Object Windows.Forms.Timer
 $lockTimer.Interval = 1000
@@ -1579,23 +1641,18 @@ try {
     Initialize-LockState
     Update-LockUi
     Update-ProfileButtons
-    Update-AdapterList
-    Update-Current
-    if (-not (Test-Path $script:ConfigPath)) { Export-Config }
 
-    if (-not $script:IsAdmin) {
-        Set-Status '閲覧のみモードです。切り替えるには右上の「閲覧のみ ▶ 管理者で開く」を押してください' 'warn'
-    } elseif (Test-UnsafeLocation) {
-        Set-Status '※ このスクリプトは一般ユーザーでも書き換えできる場所にあります。C:\Program Files\IPSwitcher への移動を推奨します' 'warn'
-    } elseif ($script:Locked -and $script:ConfirmWhenLocked) {
-        Set-Status 'ロック中です。ボタンを押すと確認してから切り替えます（右上のボタンで解除すると確認なしで切り替え）' 'info'
-    } elseif ($script:Locked) {
-        Set-Status 'ロック中です。IP を切り替えるときは、右上の「ロック中」ボタンを押して解除してください' 'info'
-    } else {
-        Set-Status 'ボタンを押すと、その設定に切り替わります。変更・削除は各ボタン右の「編集 ▼」から' 'info'
-    }
+    # ネットワークの情報は画面を出してから読み込む（Shown イベント）。それまでは「読み込み中…」
+    $pnlIndicator.BackColor = $Clr.Gray
+    $lblNowName.ForeColor   = $Clr.Gray
+    $lblNowName.Text        = '読み込み中…'
+    $lblNowDetail.Text      = 'ネットワークの情報を読み込んでいます'
+    Update-DetailList $null '読み込み中…'
+    Set-Status 'ネットワークの情報を読み込んでいます…' 'info'
+    Write-Trace '設定ファイル・ボタン・画面を準備'
 
-    [void]$form.ShowDialog()
+    # 主画面はモーダルにしない（確認画面などのモーダル状態を EnterThreadModal で数えるため）
+    [Windows.Forms.Application]::Run($form)
 } catch {
     [void][Windows.Forms.MessageBox]::Show("予期しないエラーで終了します。`r`n`r`n$($_.Exception.Message)",
         'IP切替ツール', [Windows.Forms.MessageBoxButtons]::OK, [Windows.Forms.MessageBoxIcon]::Error)
