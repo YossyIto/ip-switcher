@@ -9,7 +9,7 @@
     切り替え・解除のあと 30 秒（設定で変更可）、またはほかのウィンドウに移ったら自動ロック
     ロック中に切替ボタンを押すと、確認してから切り替える（設定で「切り替えない」も可）
     「設定」でロックを使わないこともできる
-  ・プロファイルは同じフォルダの ipswitcher_profiles.json に自動保存
+  ・プロファイルは同じフォルダの ipswitcher_profiles.json に自動保存（インデント 2）
   ・管理者で起動できなかったとき（UAC で「いいえ」等）は閲覧のみモードで起動
   ※ このファイルは「UTF-8 (BOM 付き)」で保存すること
   ※ 推奨配置先: C:\Program Files\IPSwitcher\ （一般ユーザーが書き換えられない場所）
@@ -312,6 +312,46 @@ function Import-Config {
     [void]$script:Profiles.Add((New-Profile '自動取得（DHCP）' $true '' '' '' @() '普段使い・社内や家庭のネットワーク'))
 }
 
+# 1 行に詰めた JSON を、インデント幅 $Size（既定 2）で整形する
+# （Windows PowerShell 5.1 の ConvertTo-Json は字下げが 4 つ以上で崩れるため、自前で整える）
+function Format-JsonIndent([string]$Json, [int]$Size = 2) {
+    $sb = New-Object System.Text.StringBuilder
+    $level = 0; $inStr = $false; $esc = $false
+    for ($i = 0; $i -lt $Json.Length; $i++) {
+        $ch = $Json[$i]
+        if ($inStr) {
+            [void]$sb.Append($ch)
+            if ($esc) { $esc = $false }
+            elseif ($ch -eq '\') { $esc = $true }
+            elseif ($ch -eq '"') { $inStr = $false }
+            continue
+        }
+        if ($ch -eq '"') {
+            $inStr = $true
+            [void]$sb.Append($ch)
+        } elseif ($ch -eq '{' -or $ch -eq '[') {
+            $next = if ($i + 1 -lt $Json.Length) { [string]$Json[$i + 1] } else { '' }
+            if (($ch -eq '{' -and $next -eq '}') -or ($ch -eq '[' -and $next -eq ']')) {
+                [void]$sb.Append($ch).Append($next)      # 空の {} [] は 1 行のまま
+                $i++
+                continue
+            }
+            $level++
+            [void]$sb.Append($ch).Append("`r`n").Append(' ' * ($level * $Size))
+        } elseif ($ch -eq '}' -or $ch -eq ']') {
+            $level--
+            [void]$sb.Append("`r`n").Append(' ' * ($level * $Size)).Append($ch)
+        } elseif ($ch -eq ',') {
+            [void]$sb.Append(',').Append("`r`n").Append(' ' * ($level * $Size))
+        } elseif ($ch -eq ':') {
+            [void]$sb.Append(': ')
+        } elseif (-not [char]::IsWhiteSpace($ch)) {
+            [void]$sb.Append($ch)
+        }
+    }
+    return $sb.ToString()
+}
+
 function Export-Config {
     if (-not $script:IsAdmin) { return }   # 閲覧のみモードでは保存しない
     $obj = [ordered]@{
@@ -321,7 +361,8 @@ function Export-Config {
         Profiles = @($script:Profiles)
     }
     try {
-        $obj | ConvertTo-Json -Depth 5 | Set-Content -Path $script:ConfigPath -Encoding UTF8 -ErrorAction Stop
+        $json = Format-JsonIndent ($obj | ConvertTo-Json -Depth 5 -Compress) 2
+        Set-Content -Path $script:ConfigPath -Value $json -Encoding UTF8 -ErrorAction Stop
     } catch {
         Show-Message "設定ファイルを保存できませんでした。`r`n$($_.Exception.Message)" 'Error'
     }
@@ -1019,14 +1060,15 @@ function Update-LockUi {
     }
     $btnLock.Visible = $true
     if ($script:Locked) {
-        $btnLock.Text      = 'ロック中（切替できません）'
+        $btnLock.Text      = "ロック中（切替できません）`r`n▶ ここを押して解除"
         $btnLock.BackColor = $Clr.OrangeBg
         $btnLock.ForeColor = [Drawing.Color]::FromArgb(120, 70, 0)
         $btnLock.FlatAppearance.BorderColor = $Clr.Orange
         $grpP.Text = if ($script:ConfirmWhenLocked) { '切り替えボタン（ロック中：押すと確認してから切り替えます）' } else { '切り替えボタン（ロック中：右上のボタンで解除すると切り替えできます）' }
         $script:Tip.SetToolTip($btnLock, '押すとロックを解除して、IP を切り替えられるようにします')
     } else {
-        $btnLock.Text      = if ($script:AutoLockRemaining -gt 0) { "ロック解除中（あと $($script:AutoLockRemaining) 秒）" } else { 'ロック解除中（切替できます）' }
+        $state = if ($script:AutoLockRemaining -gt 0) { "ロック解除中（あと $($script:AutoLockRemaining) 秒）" } else { 'ロック解除中（切替できます）' }
+        $btnLock.Text      = "$state`r`n▶ ここを押してロック"
         $btnLock.BackColor = $Clr.GreenBg
         $btnLock.ForeColor = $Clr.GreenDark
         $btnLock.FlatAppearance.BorderColor = $Clr.Green
@@ -1235,14 +1277,14 @@ function Update-AdapterList {
 
 function Update-Badge {
     if ($script:IsAdmin) {
-        $lblBadge.Text      = '管理者モード'
-        $lblBadge.BackColor = $Clr.GreenBg
+        $lblBadge.Text      = '● 管理者モード'
         $lblBadge.ForeColor = $Clr.GreenDark
+        $lblBadge.Font      = $SmallFont
         $lblBadge.Cursor    = [Windows.Forms.Cursors]::Default
     } else {
-        $lblBadge.Text      = '閲覧のみ ▶ 管理者で開く'
-        $lblBadge.BackColor = $Clr.OrangeBg
-        $lblBadge.ForeColor = [Drawing.Color]::FromArgb(120, 70, 0)
+        $lblBadge.Text      = '閲覧のみ（ここを押すと管理者で開き直す）'
+        $lblBadge.ForeColor = [Drawing.Color]::FromArgb(160, 90, 0)
+        $lblBadge.Font      = New-Object Drawing.Font($SmallFont, [Drawing.FontStyle]::Underline)
         $lblBadge.Cursor    = [Windows.Forms.Cursors]::Hand
     }
 }
@@ -1288,19 +1330,23 @@ $btnRefresh.Size     = New-Object Drawing.Size(150, 32)
 
 $lblBadge = New-Object Windows.Forms.Label
 $lblBadge.AutoSize  = $false
-$lblBadge.Size      = New-Object Drawing.Size(210, 26)
-$lblBadge.Location  = New-Object Drawing.Point(($W - 226), 50)
+$lblBadge.Size      = New-Object Drawing.Size(240, 20)
+$lblBadge.Location  = New-Object Drawing.Point(($W - 256), 60)
 
+# ロックボタン：立体的な普通のボタンの見た目にし、2 段目に「押すと何が起きるか」を書く
 $btnLock = New-Object Windows.Forms.Button
-$btnLock.Size      = New-Object Drawing.Size(210, 34)
-$btnLock.Location  = New-Object Drawing.Point(($W - 226), 9)
+$btnLock.Size      = New-Object Drawing.Size(240, 50)
+$btnLock.Location  = New-Object Drawing.Point(($W - 256), 6)
 $btnLock.Anchor    = 'Top, Right'
 $btnLock.Font      = $UiBold
-$btnLock.FlatStyle = 'Flat'
-$btnLock.FlatAppearance.BorderSize = 2
+$btnLock.FlatStyle = 'Standard'
+$btnLock.UseVisualStyleBackColor = $false
+$btnLock.Cursor    = [Windows.Forms.Cursors]::Hand
+$btnLock.TextAlign = 'MiddleCenter'
 $lblBadge.Anchor    = 'Top, Right'
-$lblBadge.TextAlign = 'MiddleCenter'
-$lblBadge.Font      = $UiBold
+$lblBadge.TextAlign = 'MiddleRight'
+$lblBadge.Font      = $SmallFont
+$lblBadge.BackColor = $Clr.White
 
 $pnlIndicator = New-Object Windows.Forms.Panel
 $pnlIndicator.Location = New-Object Drawing.Point(16, 54)
